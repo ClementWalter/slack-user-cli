@@ -122,6 +122,7 @@ slack_user_cli send <channel> "reply" --thread <message_ts>
 slack_user_cli dm <user> "message text"
 slack_user_cli draft <channel> "reply" --thread <message_ts>   # unsent, finish it in Slack
 slack_user_cli drafts
+slack_user_cli react <channel> <message_ts> meat-proxy   # emoji reaction, custom ones too
 slack_user_cli upload <channel> /path/to/file.png --message "caption"
 ```
 

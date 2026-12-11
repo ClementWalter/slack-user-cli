@@ -283,6 +283,21 @@ slack-user drafts --json        # {drafts: [{id, channel, thread_ts, last_update
 slack-user draft-delete <draft_id> [<draft_id> …]
 ```
 
+### Reactions
+
+`react` adds emoji reactions to a message as the user; custom workspace emoji
+work like built-in ones. Names go with or without colons. Adding a reaction
+already there, or removing one already gone, reports `unchanged`, not an error.
+An unknown name fails pointing at `emoji`, which lists the custom names.
+
+```bash
+slack-user react <channel_name_or_id> <message_ts> meat-proxy
+slack-user react <channel> <message_ts> :eyes: :white_check_mark:
+slack-user react "https://workspace.slack.com/archives/C.../p..." meat-proxy --json   # {ok, channel, ts, reactions: [{emoji, status}]}
+slack-user react <channel> <message_ts> meat-proxy --remove
+slack-user emoji meat --json    # {emoji: [names]}, custom emoji matching the substring
+```
+
 ### Clicking Block-Kit Buttons
 
 `read --json` surfaces interactive elements alongside the text. When a bot

@@ -2226,6 +2226,87 @@ def send(
         console.print(f"[green]Message sent[/] (ts={ts})")
 
 
+# -- reactions ----------------------------------------------------------------
+
+
+def _emoji_name(raw: str) -> str:
+    """Bare emoji name as reactions.add wants it: `:meat-proxy:` and `meat-proxy` both give `meat-proxy`."""
+    return raw.strip().strip(":")
+
+
+def _reaction_target(args: tuple[str, ...]) -> tuple[str | None, str, list[str]]:
+    """Split `URL EMOJI…` or `CHANNEL TS EMOJI…` into (channel, ts, emojis); channel is None for a URL."""
+    if args and args[0].startswith("http"):
+        _, channel_id, ts = parse_slack_url(args[0])
+        return channel_id, ts, list(args[1:])
+    if len(args) < 3:
+        raise click.UsageError("Give CHANNEL TS EMOJI… or a message URL then EMOJI…")
+    return None, args[1], list(args[2:])
+
+
+@cli.command(epilog="\b\nExamples:\n  slack-user react C0123456789 1777887012.881539 meat-proxy\n  slack-user react general 1777887012.881539 :eyes: :white_check_mark:\n  slack-user react \"https://acme.slack.com/archives/C0123456789/p1777887012881539\" meat-proxy --json\n  slack-user react C0123456789 1777887012.881539 meat-proxy --remove")
+@click.argument("args", nargs=-1, required=True, metavar="CHANNEL TS EMOJI... | URL EMOJI...")
+@click.option("--remove", is_flag=True, default=False, help="Take the reactions off instead of adding them.")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Emit structured JSON.")
+@click.pass_context
+def react(ctx: click.Context, args: tuple[str, ...], remove: bool, as_json: bool) -> None:
+    """Add emoji reactions to a message, as you; custom workspace emoji work too.
+
+    EMOJI is a name with or without colons (`meat-proxy` or `:meat-proxy:`);
+    `slack-user emoji QUERY` finds the exact name of a custom one. A reaction
+    already there (or already gone, with --remove) is not an error.
+    """
+    url_channel, ts, emojis = _reaction_target(args)
+    if not emojis:
+        raise click.UsageError("Give at least one EMOJI")
+    client = get_client(workspace=ctx.obj["workspace"])
+    channel_id = url_channel or resolve_channel(client, args[0], workspace=ctx.obj["workspace_name"])
+
+    method = "reactions.remove" if remove else "reactions.add"
+    # Idempotent: the end state the caller asked for already holds.
+    no_op = "no_reaction" if remove else "already_reacted"
+    results = []
+    for raw in emojis:
+        name = _emoji_name(raw)
+        try:
+            client.api_call(method, data={"channel": channel_id, "timestamp": ts, "name": name})
+            status = "removed" if remove else "added"
+        except SlackApiError as exc:
+            error = exc.response.get("error")
+            if error == "invalid_name":
+                raise click.ClickException(
+                    f"No emoji named '{name}' in this workspace; find it with `slack-user emoji {name[:4]}`"
+                ) from exc
+            if error != no_op:
+                raise click.ClickException(str(exc)) from exc
+            status = "unchanged"
+        results.append({"emoji": name, "status": status})
+
+    if as_json:
+        click.echo(json.dumps({"ok": True, "channel": channel_id, "ts": ts, "reactions": results}, ensure_ascii=False))
+        return
+    for r in results:
+        console.print(f"[green]:{r['emoji']}:[/] {r['status']} (ts={ts})", markup=True, emoji=False)
+
+
+@cli.command(epilog="\b\nExamples:\n  slack-user emoji meat\n  slack-user emoji --json")
+@click.argument("query", required=False)
+@click.option("--json", "as_json", is_flag=True, default=False, help="Emit structured JSON.")
+@click.pass_context
+def emoji(ctx: click.Context, query: str | None, as_json: bool) -> None:
+    """List the workspace's custom emoji names, filtered by QUERY (substring)."""
+    client = get_client(workspace=ctx.obj["workspace"])
+    try:
+        resp = client.api_call("emoji.list")
+    except SlackApiError as exc:
+        raise click.ClickException(str(exc)) from exc
+    names = sorted(n for n in resp.get("emoji", {}) if not query or query.lower() in n.lower())
+    if as_json:
+        click.echo(json.dumps({"emoji": names}, ensure_ascii=False))
+        return
+    click.echo("\n".join(names))
+
+
 # -- drafts -------------------------------------------------------------------
 
 # A mention, a Slack link (`<url|name>` or `<url>`) or a Markdown link (`[name](url)`), in draft text.

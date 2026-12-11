@@ -3020,3 +3020,93 @@ def _draft_blocks_for_flatten() -> list[dict]:
     from slack_user_cli import _draft_blocks
 
     return _draft_blocks("see <https://x.io/a|doc>")
+
+
+# -- reactions ----------------------------------------------------------------
+
+
+@pytest.fixture()
+def react_client():
+    """Client stub whose channel cache knows #general and whose reactions calls answer ok."""
+    client = MagicMock()
+    client.conversations_list.return_value = {
+        "channels": [{"id": "C1", "name": "general"}],
+        "response_metadata": {"next_cursor": ""},
+    }
+    client.api_call.return_value = {"ok": True}
+    return client
+
+
+def _slack_error(error: str) -> SlackApiError:
+    """A SlackApiError carrying the given error code, as the SDK raises it."""
+    return SlackApiError(error, {"ok": False, "error": error})
+
+
+class TestEmojiName:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [(":meat-proxy:", "meat-proxy"), ("meat-proxy", "meat-proxy"), (" :eyes: ", "eyes")],
+    )
+    def test_colons_and_spaces_are_stripped(self, raw, expected):
+        from slack_user_cli import _emoji_name
+
+        assert _emoji_name(raw) == expected
+
+
+class TestReactCommand:
+    @patch("slack_user_cli.get_client")
+    def test_react_calls_reactions_add(self, mock_get_client, react_client, runner, saved_config):
+        mock_get_client.return_value = react_client
+        runner.invoke(cli, ["react", "general", "9.1", ":meat-proxy:"])
+        assert react_client.api_call.call_args.args[0] == "reactions.add"
+
+    @patch("slack_user_cli.get_client")
+    def test_react_sends_bare_name_to_resolved_channel(self, mock_get_client, react_client, runner, saved_config):
+        mock_get_client.return_value = react_client
+        runner.invoke(cli, ["react", "general", "9.1", ":meat-proxy:"])
+        assert react_client.api_call.call_args.kwargs["data"] == {"channel": "C1", "timestamp": "9.1", "name": "meat-proxy"}
+
+    @patch("slack_user_cli.get_client")
+    def test_react_adds_each_emoji(self, mock_get_client, react_client, runner, saved_config):
+        mock_get_client.return_value = react_client
+        runner.invoke(cli, ["react", "general", "9.1", "eyes", "meat-proxy"])
+        assert [c.kwargs["data"]["name"] for c in react_client.api_call.call_args_list] == ["eyes", "meat-proxy"]
+
+    @patch("slack_user_cli.get_client")
+    def test_react_takes_a_permalink(self, mock_get_client, react_client, runner, saved_config):
+        mock_get_client.return_value = react_client
+        runner.invoke(cli, ["react", "https://acme.slack.com/archives/C9/p1777887012881539", "eyes"])
+        assert react_client.api_call.call_args.kwargs["data"] == {"channel": "C9", "timestamp": "1777887012.881539", "name": "eyes"}
+
+    @patch("slack_user_cli.get_client")
+    def test_remove_calls_reactions_remove(self, mock_get_client, react_client, runner, saved_config):
+        mock_get_client.return_value = react_client
+        runner.invoke(cli, ["react", "general", "9.1", "eyes", "--remove"])
+        assert react_client.api_call.call_args.args[0] == "reactions.remove"
+
+    @patch("slack_user_cli.get_client")
+    def test_already_reacted_is_unchanged(self, mock_get_client, react_client, runner, saved_config):
+        react_client.api_call.side_effect = _slack_error("already_reacted")
+        mock_get_client.return_value = react_client
+        result = runner.invoke(cli, ["react", "general", "9.1", "eyes", "--json"])
+        assert json.loads(result.output)["reactions"] == [{"emoji": "eyes", "status": "unchanged"}]
+
+    @patch("slack_user_cli.get_client")
+    def test_unknown_emoji_names_the_lookup(self, mock_get_client, react_client, runner, saved_config):
+        react_client.api_call.side_effect = _slack_error("invalid_name")
+        mock_get_client.return_value = react_client
+        result = runner.invoke(cli, ["react", "general", "9.1", "meat-proxxy"])
+        assert "slack-user emoji meat" in result.output
+
+    def test_missing_emoji_is_a_usage_error(self, runner, saved_config):
+        result = runner.invoke(cli, ["react", "general", "9.1"])
+        assert result.exit_code == 2
+
+
+class TestEmojiCommand:
+    @patch("slack_user_cli.get_client")
+    def test_emoji_filters_by_substring(self, mock_get_client, mock_client, runner, saved_config):
+        mock_client.api_call.return_value = {"ok": True, "emoji": {"meat-proxy": "u", "party": "u", "Meat-salute": "u"}}
+        mock_get_client.return_value = mock_client
+        result = runner.invoke(cli, ["emoji", "meat", "--json"])
+        assert json.loads(result.output)["emoji"] == ["Meat-salute", "meat-proxy"]
