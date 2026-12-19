@@ -3120,7 +3120,8 @@ def _resolve_user_by_name(
 
 @cli.command(epilog="\b\nExamples:\n  slack-user search \"release\" --count 20 --page 1\n  slack-user search \"from:alex in:#general\" --json")
 @click.argument("query")
-@click.option("--count", default=20, help="Results per page.")
+# --limit matches the name every other listing command uses.
+@click.option("--count", "--limit", "count", default=20, help="Results per page.")
 @click.option("--page", default=1, help="Page number.")
 @click.option(
     "--json",

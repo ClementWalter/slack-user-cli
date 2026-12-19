@@ -2000,6 +2000,19 @@ class TestSearchCommand:
         result = runner.invoke(cli, ["search", "keyword", "--json"])
         assert json.loads(result.output)["matches"][0]["raw_ts"] == "1777887012.881539"
 
+    @patch("slack_user_cli.get_client")
+    def test_search_limit_is_count(self, mock_get_client, runner, saved_config):
+        mock_client = MagicMock()
+        mock_client.search_messages.return_value = {
+            "messages": {"total": 0, "paging": {}, "matches": []}
+        }
+        mock_get_client.return_value = mock_client
+
+        runner.invoke(cli, ["search", "keyword", "--limit", "7"])
+        mock_client.search_messages.assert_called_once_with(
+            query="keyword", count=7, page=1
+        )
+
 
 # -- Pagination tests ---------------------------------------------------------
 
