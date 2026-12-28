@@ -77,13 +77,13 @@ def load_config() -> dict:
     return config
 
 
-def auth_broker(operation: str, config: dict | None = None) -> dict:
+def auth_broker(operation: str, config: dict | None = None, *flags: str) -> dict:
     """Use the shared vault broker without exposing credentials in arguments."""
     import shutil
     import subprocess
 
     helper = shutil.which("claudine-secret") or str(Path.home() / ".local/bin/claudine-secret")
-    args = [helper, "auth", operation, "slack"]
+    args = [helper, "auth", operation, "slack", *flags]
     if operation == "status":
         args.append("--json")
     try:
@@ -167,6 +167,57 @@ def get_workspace_config(config: dict, workspace: str | None) -> dict:
     return {"token": ws["token"], "cookie": cookie}
 
 
+# Slack answers these when the session itself is dead, whatever the call was.
+DEAD_SESSION_ERRORS = frozenset({"invalid_auth", "not_authed", "token_revoked", "token_expired"})
+
+
+def replacement_config(rejected: dict, workspace: str | None) -> dict:
+    """Return the vault's login when it differs from the one Slack rejected, else {}.
+
+    The rejected local login is dropped, so it stops hiding newer vault copies.
+    """
+    config = auth_broker("load", None, "--refresh", "--ignore-pending")
+    if not config.get("workspaces"):
+        return {}
+    try:
+        fresh = get_workspace_config(config, workspace)
+    except click.ClickException:
+        return {}
+    if (fresh.get("token"), fresh.get("cookie")) == (rejected.get("token"), rejected.get("cookie")):
+        return {}
+    local = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+    # A workspace only this machine knows must survive the switch.
+    if set(local.get("workspaces", {})) <= set(config["workspaces"]):
+        auth_broker("discard")
+        CONFIG_FILE.with_suffix(".pending").unlink(missing_ok=True)
+        CONFIG_FILE.unlink(missing_ok=True)
+    return fresh
+
+
+def recover_dead_session(client: WebClient, rejected: dict, workspace: str | None) -> WebClient:
+    """Make API calls retry once with the vault's login when Slack rejects this one."""
+    call = client.api_call
+    tried = False
+
+    def api_call(*args, **kwargs):
+        nonlocal tried
+        try:
+            return call(*args, **kwargs)
+        except SlackApiError as exc:
+            if tried or exc.response.get("error") not in DEAD_SESSION_ERRORS:
+                raise
+            tried = True
+            fresh = replacement_config(rejected, workspace)
+            if not fresh:
+                raise
+            client.token = fresh["token"]
+            client.headers["cookie"] = f"d={fresh['cookie']}"
+            return call(*args, **kwargs)
+
+    client.api_call = api_call
+    return client
+
+
 def get_client(config: dict | None = None, workspace: str | None = None) -> WebClient:
     """Build an authenticated WebClient from stored credentials.
 
@@ -183,7 +234,8 @@ def get_client(config: dict | None = None, workspace: str | None = None) -> WebC
         raise click.ClickException(
             "Not logged in. Run 'login' first to set credentials."
         )
-    return WebClient(token=token, headers={"cookie": f"d={cookie}"})
+    client = WebClient(token=token, headers={"cookie": f"d={cookie}"})
+    return recover_dead_session(client, ws, workspace)
 
 
 # -- Disk-backed cache --------------------------------------------------------

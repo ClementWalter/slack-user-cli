@@ -160,4 +160,6 @@ read-only service account (token in the macOS Keychain, or
 `OP_SERVICE_ACCOUNT_TOKEN` on a server) and caches the value in the Keychain for
 a day, so no token sits in cleartext on disk and 1Password never prompts. After
 rotating the token in the vault, run `claudine-secret purge`. The interactive
-login still works and writes the local file, which then takes precedence.
+login still works and writes the local file, which then takes precedence. If
+Slack later rejects that login, the CLI fetches the vault's copy, retries once,
+and drops the rejected local login so it cannot hide newer ones.

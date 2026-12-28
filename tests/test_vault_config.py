@@ -26,6 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import slack_user_cli as cli  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_real_login(monkeypatch, tmp_path):
+    """The login saved on this machine must not decide what the tests see."""
+    monkeypatch.setattr(cli, "CONFIG_FILE", tmp_path / "absent" / "config.json")
+
+
 def completed(stdout: str, code: int = 0) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args=[], returncode=code, stdout=stdout, stderr="")
 
@@ -157,3 +163,80 @@ def test_auth_status_process_works_without_login(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
+
+
+def login_of(token: str) -> dict:
+    return {"default": "zama", "cookie": "d", "workspaces": {"zama": {"token": token}}}
+
+
+@pytest.fixture
+def pending_login(monkeypatch, tmp_path):
+    """A login typed on this machine, never synchronized."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(login_of("dead")))
+    path.with_suffix(".pending").touch()
+    monkeypatch.setattr(cli, "CONFIG_FILE", path)
+    return path
+
+
+@pytest.fixture
+def slack_api(monkeypatch):
+    """Slack accepting only the token "live"; records the tokens it was sent."""
+    seen = []
+
+    def api_call(self, method, **kwargs):
+        seen.append(self.token)
+        if self.token != "live":
+            raise cli.SlackApiError("rejected", {"ok": False, "error": "invalid_auth"})
+        return {"ok": True}
+
+    monkeypatch.setattr(cli.WebClient, "api_call", api_call)
+    return seen
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    """The broker answering with a swappable vault login; records its operations."""
+    state = {"config": login_of("live"), "calls": []}
+
+    def broker(operation, config=None, *flags):
+        state["calls"].append((operation, *flags))
+        return state["config"] if operation == "load" else {}
+
+    monkeypatch.setattr(cli, "auth_broker", broker)
+    return state
+
+
+def test_rejected_login_retries_with_vault_login(pending_login, slack_api, vault):
+    cli.get_client().auth_test()
+    assert slack_api == ["dead", "live"]
+
+
+def test_rejected_login_bypasses_cache_and_pending(pending_login, slack_api, vault):
+    cli.get_client().auth_test()
+    assert vault["calls"][0] == ("load", "--refresh", "--ignore-pending")
+
+
+def test_rejected_login_no_longer_hides_the_vault(pending_login, slack_api, vault):
+    cli.get_client().auth_test()
+    assert not pending_login.with_suffix(".pending").exists()
+
+
+def test_login_known_only_here_survives_recovery(pending_login, slack_api, vault):
+    pending_login.write_text(json.dumps({**login_of("dead"), "workspaces": {"zama": {"token": "dead"}, "other": {"token": "x"}}}))
+    cli.get_client().auth_test()
+    assert pending_login.exists()
+
+
+def test_same_vault_login_is_not_retried(pending_login, slack_api, vault):
+    vault["config"] = login_of("dead")
+    with pytest.raises(cli.SlackApiError):
+        cli.get_client().auth_test()
+    assert slack_api == ["dead"]
+
+
+def test_unavailable_vault_keeps_the_local_login(pending_login, slack_api, vault):
+    vault["config"] = {}
+    with pytest.raises(cli.SlackApiError):
+        cli.get_client().auth_test()
+    assert pending_login.exists()
